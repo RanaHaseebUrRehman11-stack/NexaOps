@@ -4,9 +4,8 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from app.database import settings
-from app.models.base import Base
-from app.models import user  # noqa: F401
+from app.core.config import settings
+from app.models import Base
 
 
 # Alembic configuration
@@ -24,7 +23,7 @@ config.set_main_option(
 )
 
 # Register SQLAlchemy model metadata.
-# Importing user ensures the User model is loaded.
+# Importing app.models registers every model on Base.metadata.
 target_metadata = Base.metadata
 
 

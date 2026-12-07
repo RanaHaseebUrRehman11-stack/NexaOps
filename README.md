@@ -3,16 +3,19 @@
 NexaOps is a multi-tenant, AI-ready SaaS backend for service-based businesses
 such as gyms, salons, workshops, tailoring shops, tutors, and clinics.
 
-The repository currently contains **Phase 1** (backend foundation and user CRUD)
-and **Phase 2** (authentication, authorization, RBAC, and multi-tenancy).
-Phase 3 business modules (services, staff operations, bookings, marketplace, AI)
-are intentionally not implemented yet.
+The repository currently contains **Phase 1** (backend foundation and user CRUD),
+**Phase 2** (authentication, authorization, RBAC, and multi-tenancy), and
+**Phase 3** (business profile, operating hours, staff management, service
+categories, services, and business dashboard APIs).
 
-> **Security status:** Phase 2 implements the security foundation and is covered
-> by automated tests, but this project has **not** received an independent
-> production security review. Do not describe it as production-ready without
-> that review, deployment hardening, rate limiting, audit logging, and secret
-> management.
+Booking/scheduling, customer marketplace, AI features, and frontend UI are
+intentionally not implemented yet.
+
+> **Security status:** Phases 2 and 3 implement the security foundation and
+> tenant-isolated business management, covered by automated tests, but this
+> project has **not** received an independent production security review. Do not
+> describe it as production-ready without that review, deployment hardening,
+> rate limiting, audit logging, and secret management.
 
 ## Technology stack
 
@@ -53,36 +56,56 @@ NexaOps/
 │   │   ├── models/
 │   │   │   ├── base.py
 │   │   │   ├── business.py
+│   │   │   ├── operating_hours.py
 │   │   │   ├── refresh_token.py
+│   │   │   ├── service.py
 │   │   │   └── user.py
 │   │   ├── schemas/
 │   │   │   ├── auth.py
 │   │   │   ├── business.py
+│   │   │   ├── dashboard.py
+│   │   │   ├── operating_hours.py
+│   │   │   ├── service.py
 │   │   │   └── user.py
 │   │   ├── services/
 │   │   │   ├── auth_service.py
 │   │   │   ├── business_service.py
+│   │   │   ├── dashboard_service.py
+│   │   │   ├── operating_hours_service.py
+│   │   │   ├── service_catalog_service.py
 │   │   │   └── user_service.py
 │   │   └── routers/
 │   │       ├── auth.py
 │   │       ├── businesses.py
+│   │       ├── dashboard.py
+│   │       ├── operating_hours.py
+│   │       ├── service_categories.py
+│   │       ├── services.py
 │   │       └── users.py
 │   ├── migrations/
 │   │   ├── env.py
 │   │   └── versions/
 │   │       ├── 2f09edbee165_create_users_table.py
-│   │       └── 9549f5ae7441_add_business_and_refresh_token_tables.py
+│   │       ├── 9549f5ae7441_add_business_and_refresh_token_tables.py
+│   │       └── b1f3c9a7d2e4_add_phase3_business_management.py
 │   ├── scripts/
 │   │   └── create_superadmin.py
 │   └── tests/
 │       ├── conftest.py
 │       ├── test_auth.py
 │       ├── test_authorization.py
+│       ├── test_business_profile.py
 │       ├── test_businesses.py
+│       ├── test_dashboard.py
 │       ├── test_health.py
 │       ├── test_model.py
 │       ├── test_models_phase2.py
+│       ├── test_operating_hours.py
+│       ├── test_phase3_models.py
+│       ├── test_service_categories.py
+│       ├── test_services.py
 │       ├── test_session.py
+│       ├── test_staff_management.py
 │       └── test_users.py
 ├── docker/
 │   └── docker-compose.yml
@@ -98,9 +121,11 @@ NexaOps/
 
 ```
 User 1 ──────< BusinessMember >────── 1 Business
-  │                  │
-  │                  └── role: BUSINESS_OWNER | STAFF | CUSTOMER
-  │                      status: ACTIVE | INVITED | SUSPENDED
+  │                  │                    │
+  │                  └── role/status      ├── 1 ──< BusinessOperatingHour
+  │                                       ├── 1 ──< ServiceCategory
+  │                                       └── 1 ──< Service
+  │                                                  └── category_id ──> ServiceCategory
   │
   └── 1 ──────< RefreshToken
                     token_hash (SHA-256, unique)
@@ -110,9 +135,16 @@ User 1 ──────< BusinessMember >────── 1 Business
 Entities:
 
 - **User** — platform identity. Columns remain exactly as in Phase 1.
-- **Business** — tenant boundary for future business-owned resources.
+- **Business** — tenant boundary. Phase 3 adds profile/contact/address fields,
+  a unique `slug`, `timezone`, and `is_active`.
 - **BusinessMember** — connects a user to a business with a business-specific
   role and membership status. `UNIQUE(business_id, user_id)` prevents duplicates.
+- **BusinessOperatingHour** — one row per `(business, day_of_week)` (0=Monday).
+  Stores local wall-clock `open_time`/`close_time` plus `is_closed`.
+- **ServiceCategory** — business-owned grouping of services.
+  `UNIQUE(business_id, name)`.
+- **Service** — business-owned service with category, duration, price, currency,
+  and active flag. `UNIQUE(business_id, name)`; FK to category is `RESTRICT`.
 - **RefreshToken** — persisted refresh-token metadata. Only a SHA-256 hash of
   the raw JWT is stored; plaintext refresh tokens are never stored.
 
@@ -211,6 +243,81 @@ but does not immediately invalidate an already-issued access token; it remains
 valid until its short expiry. Immediate access-token revocation would require a
 denylist or DB-backed session check.
 
+## Phase 3 architecture
+
+### Business profile
+
+`Business` gains `slug`, `description`, `category`, `email`, `phone`, `website`,
+`address`, `city`, `country`, `logo_url`, `timezone`, and `is_active`.
+
+- `slug` is required, globally unique, and validated as lowercase
+  `[a-z0-9-]`. When a client does not supply one, it is derived from `name`
+  (`sunrise-gym`) with a numeric suffix on collision.
+- `timezone` must be a valid IANA name (validated with `zoneinfo`); default
+  `UTC`.
+- `website`/`logo_url` must be absolute `http(s)` URLs; `email` uses `EmailStr`.
+- Profile/contact/address/category fields are updated through a single partial
+  `PATCH`, which rejects unknown fields and empty payloads.
+- Activation is a separate owner-only endpoint so deactivation never hides the
+  business from its owner (they can reactivate it).
+
+### Operating hours
+
+- One row per `(business_id, day_of_week)` with `day_of_week` 0–6.
+- The full week is replaced atomically with `PUT`; the request must contain
+  exactly one entry for each day.
+- Open days require `open_time < close_time`; closed days store `NULL` times.
+  This is enforced in Pydantic **and** by a database CHECK constraint.
+- Times are local wall-clock values interpreted in the business `timezone`.
+  Overnight ranges and appointment availability are deliberately out of scope.
+
+### Staff management
+
+- Reuses `BusinessMember`; a user may belong to many businesses.
+- Only `BUSINESS_OWNER` can add, update, or remove memberships. `STAFF` and
+  `CUSTOMER` can read the roster where permitted but cannot mutate it.
+- Adding an existing user defaults to `ACTIVE`; passing `status=INVITED` models
+  a pending invitation. There is no email delivery/acceptance flow yet.
+- Role and status are the only mutable membership fields; platform
+  `User.role`/`is_active` are never accepted here, so no platform privilege can
+  be escalated through a business endpoint.
+- An owner cannot change or remove their own membership, which also protects the
+  last active owner from being orphaned.
+- Removing a membership deletes only the `BusinessMember` row; the `User`
+  account is preserved.
+
+### Service catalog
+
+- Categories and services are always queried with `business_id` from the URL,
+  so a guessed id from another tenant returns `404`.
+- Service `category_id` must reference a category owned by the same business;
+  cross-tenant or missing categories are rejected with `422`.
+- A category with services cannot be deleted (`409`); deactivate it instead.
+- Validation: non-negative price (`NUMERIC(10,2)`), duration 1–1440 minutes,
+  ISO-4217 `currency` (uppercased), non-blank names. CHECK constraints back the
+  app-level validation for price and duration.
+
+### Permission matrix (Phase 3)
+
+| Capability | OWNER | STAFF | CUSTOMER |
+|---|---:|---:|---:|
+| Read business profile, hours, catalog | yes | yes | yes |
+| Update profile / status | yes | no | no |
+| Manage staff memberships | yes | no | no |
+| Manage operating hours | yes | yes | no |
+| Create/update/delete categories & services | yes | yes | no |
+| Read dashboard | yes | yes | no |
+
+All access still requires an `ACTIVE` membership, and Super Admins do not bypass
+tenant isolation.
+
+### Dashboard
+
+`GET /businesses/{business_id}/dashboard` returns the business profile summary
+plus active/total staff, active/total categories, active/total services, and the
+number of open days per week. Counts are computed with correlated scalar
+subqueries in a single statement, avoiding per-row N+1 queries.
+
 ## API endpoints
 
 ### Authentication
@@ -242,8 +349,53 @@ denylist or DB-backed session check.
 | POST | `/businesses` | Any authenticated user | Create a business; caller becomes OWNER |
 | GET | `/businesses` | Any authenticated user | List businesses where caller is an active member |
 | GET | `/businesses/{business_id}` | Active member | Read a business |
-| GET | `/businesses/{business_id}/members` | OWNER or STAFF | List memberships |
-| POST | `/businesses/{business_id}/members` | OWNER | Add an existing user by email |
+| PATCH | `/businesses/{business_id}` | OWNER | Update profile, contact, address, category, timezone |
+| PATCH | `/businesses/{business_id}/status` | OWNER | Activate or deactivate the business |
+
+### Staff and memberships
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/businesses/{business_id}/members` | OWNER or STAFF | List all memberships |
+| GET | `/businesses/{business_id}/staff` | OWNER or STAFF | List owner/staff only |
+| POST | `/businesses/{business_id}/members` | OWNER | Add an existing user (`role`, optional `status`) |
+| PATCH | `/businesses/{business_id}/members/{user_id}` | OWNER | Change role or status |
+| DELETE | `/businesses/{business_id}/members/{user_id}` | OWNER | Remove membership (keeps user) |
+
+### Operating hours
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/businesses/{business_id}/operating-hours` | Active member | Read the weekly schedule |
+| PUT | `/businesses/{business_id}/operating-hours` | OWNER or STAFF | Replace all 7 days atomically |
+
+### Service categories
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| POST | `/businesses/{business_id}/service-categories` | OWNER or STAFF | Create a category |
+| GET | `/businesses/{business_id}/service-categories` | Active member | List categories (`is_active` filter) |
+| GET | `/businesses/{business_id}/service-categories/{category_id}` | Active member | Read a category |
+| PATCH | `/businesses/{business_id}/service-categories/{category_id}` | OWNER or STAFF | Update a category |
+| DELETE | `/businesses/{business_id}/service-categories/{category_id}` | OWNER or STAFF | Delete if unused (`409` otherwise) |
+
+### Services
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| POST | `/businesses/{business_id}/services` | OWNER or STAFF | Create a service |
+| GET | `/businesses/{business_id}/services` | Active member | List services (`category_id`, `is_active`) |
+| GET | `/businesses/{business_id}/services/{service_id}` | Active member | Read a service |
+| PATCH | `/businesses/{business_id}/services/{service_id}` | OWNER or STAFF | Update a service |
+| PATCH | `/businesses/{business_id}/services/{service_id}/price` | OWNER or STAFF | Update price |
+| PATCH | `/businesses/{business_id}/services/{service_id}/duration` | OWNER or STAFF | Update duration |
+| DELETE | `/businesses/{business_id}/services/{service_id}` | OWNER or STAFF | Delete a service |
+
+### Dashboard
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/businesses/{business_id}/dashboard` | OWNER or STAFF | Operational counts for the business |
 
 ### Health
 
@@ -347,7 +499,7 @@ alembic upgrade head
 alembic current
 ```
 
-Expected current revision: `9549f5ae7441 (head)`.
+Expected current revision: `b1f3c9a7d2e4 (head)`.
 
 ### 6. Provision a Super Admin
 
@@ -386,20 +538,32 @@ alembic history       # full history
 alembic upgrade head  # apply pending migrations
 ```
 
-The Phase 2 migration is additive: it creates `businesses`, `business_members`,
-and `refresh_tokens`, plus the `business_role` and `membership_status` enums. It
-does not alter or drop the `users` table.
+Migration history:
+
+- `2f09edbee165` — create `users`.
+- `9549f5ae7441` — add `businesses`, `business_members`, `refresh_tokens`, and
+  the `business_role`/`membership_status` enums. Additive; does not touch
+  `users`.
+- `b1f3c9a7d2e4` — Phase 3. Adds the business profile columns (backfilling
+  unique slugs for existing businesses), and creates `business_operating_hours`,
+  `service_categories`, and `services`. Additive; does not drop any Phase 1/2
+  table or row.
 
 Downgrade behaviour:
 
+- `alembic downgrade 9549f5ae7441` removes only Phase 3 tables/columns and
+  preserves users, businesses, and memberships. Existing business rows survive
+  (their Phase 3 columns are removed).
 - `alembic downgrade 2f09edbee165` removes Phase 2 tables and enums while
   preserving user rows.
 - `alembic downgrade base` removes all tables and enums and is destructive.
 
-Always test downgrades on a disposable database. The Phase 2 migration was
-validated on an isolated database with a pre-existing user row: upgrade,
-downgrade to Phase 1, downgrade to base, and re-upgrade all completed, and the
-user row survived the Phase 2 downgrade.
+The Phase 3 migration was validated on an isolated database with pre-existing
+Phase 2 rows: `upgrade 9549f5ae7441` → insert user/business/member →
+`upgrade head` (slug backfilled to `business-1`) → `downgrade 9549f5ae7441`
+(rows preserved) → `upgrade head` → `downgrade base` → `upgrade head`.
+`alembic check` reports **no new upgrade operations**, confirming the models and
+migrations are in sync. Always test downgrades on a disposable database.
 
 ## Running tests
 
@@ -419,8 +583,11 @@ development database `nexaops`.
 - Tests set a test-only `SECRET_KEY`; no real secret is required.
 - Phase 1 tests were preserved and updated to authenticate; their original
   assertions were not weakened.
+- Phase 3 adds coverage for profile CRUD, slugs, operating hours, staff
+  management, role restrictions, category/service CRUD, price/duration
+  validation, cross-tenant isolation, and dashboard statistics.
 
-Current result: **104 passed**.
+Current result: **184 passed**.
 
 ## Security checks implemented
 
@@ -437,6 +604,18 @@ Current result: **104 passed**.
 - Business access requires an active membership; missing membership and missing
   business both return `404` to prevent cross-tenant existence leaks.
 - Super Admins do not bypass business membership.
+- Every Phase 3 resource is filtered by `(id, business_id)`; guessed ids from
+  another tenant return `404`.
+- Business profile/status and staff mutations require `BUSINESS_OWNER`; catalog
+  writes require `OWNER`/`STAFF`; all reads require an active membership.
+- A service's category must belong to the same business; cross-tenant category
+  references are rejected.
+- Membership endpoints accept only business roles/statuses, so platform
+  `SUPER_ADMIN` and `User` fields cannot be changed through them.
+- Owners cannot modify their own membership, protecting the last active owner.
+- Removing a membership never deletes the user account.
+- Business slugs are unique; price, duration, and currency are validated in both
+  Pydantic and database CHECK constraints.
 - User listing/searching requires `SUPER_ADMIN`.
 - Sensitive fields are never serialized in API responses.
 - Secrets are loaded from environment variables; the API fails closed without a
@@ -453,8 +632,14 @@ Current result: **104 passed**.
 - No audit log for administrative actions is implemented.
 - No CSRF protection is needed for the current token-in-header API, but browser
   clients must avoid storing tokens in insecure locations.
-- Business membership invitations are immediate (`ACTIVE`); there is no email
-  invitation acceptance workflow yet.
+- Staff invitations are membership rows with `status=INVITED`; there is no email
+  delivery or acceptance workflow yet.
+- Operating hours support one range per day in the business timezone; overnight
+  ranges, holiday exceptions, and booking availability are Phase 4+ work.
+- There is no business deletion endpoint in Phase 3 (deactivate instead), which
+  avoids accidental destructive operations.
+- Dashboard covers operational counts only; no revenue or booking analytics.
+- No audit log for business/staff/catalog changes is implemented yet.
 - `PATCH /users/{user_id}` allows an authenticated user to change their own
   password without re-entering the current password.
 - The `docs/` and `frontend/` directories are placeholders for later phases.
@@ -466,5 +651,8 @@ Current result: **104 passed**.
 - **Phase 2 (complete):** JWT authentication, refresh rotation/revocation,
   RBAC dependencies, `Business`/`BusinessMember` multi-tenancy, tenant isolation,
   tests, documentation.
-- **Phase 3 (not started):** business services, staff management, bookings,
-  marketplace, AI features, and frontend.
+- **Phase 3 (complete):** business profile management, operating hours, staff
+  management, service categories, services, and business dashboard APIs, with
+  tenant isolation, validation, migrations, tests, and documentation.
+- **Phase 4 (not started):** booking/scheduling, availability, customer
+  marketplace, revenue analytics, AI features, and frontend.

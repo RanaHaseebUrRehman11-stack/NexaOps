@@ -9,7 +9,15 @@ from sqlalchemy.orm import Session
 
 from app.core.security import get_jwt_secret
 from app.database import get_db
-from app.routers import auth, businesses, users
+from app.routers import (
+    auth,
+    businesses,
+    dashboard,
+    operating_hours,
+    service_categories,
+    services,
+    users,
+)
 
 
 @asynccontextmanager
@@ -25,6 +33,10 @@ app = FastAPI(title="NexaOps API", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(businesses.router)
+app.include_router(operating_hours.router)
+app.include_router(service_categories.router)
+app.include_router(services.router)
+app.include_router(dashboard.router)
 
 
 @app.get("/")

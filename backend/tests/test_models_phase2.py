@@ -24,11 +24,24 @@ def test_business_model_columns():
     assert set(columns.keys()) == {
         "id",
         "name",
+        "slug",
+        "description",
+        "category",
+        "email",
+        "phone",
+        "website",
+        "address",
+        "city",
+        "country",
+        "logo_url",
+        "timezone",
+        "is_active",
         "created_at",
         "updated_at",
     }
     assert columns["id"].primary_key is True
     assert columns["name"].type.length == 150
+    assert columns["slug"].type.length == 160
 
 
 def test_business_member_model_columns():
